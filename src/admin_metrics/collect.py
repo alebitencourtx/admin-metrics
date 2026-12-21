@@ -3,6 +3,7 @@ import asyncio
 from datetime import datetime, timezone
 import email.utils
 import json
+import math
 import random
 import ssl
 import time
@@ -52,12 +53,18 @@ def validate_reporters(reporters):
 def delay(value, attempt):
     try:
         seconds = float(value)
+        if not math.isfinite(seconds):
+            raise ValueError('non_finite_retry_after')
     except (TypeError, ValueError):
         try:
             seconds = (email.utils.parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             seconds = 2 ** attempt + random.random()
     return min(15, max(0, seconds))
+
+
+def reject_json_constant(token):
+    raise ValueError('invalid_json_constant_' + token)
 
 
 async def fetch(client, reporter, root, page, retries=2):
@@ -113,7 +120,7 @@ async def capture(client, reporter, root, max_pages=MAX_PAGES, retries=2):
             result['issues'].append(last['error'])
             break
         try:
-            payload = json.loads(raw)
+            payload = json.loads(raw, parse_constant=reject_json_constant)
             if not isinstance(payload, dict) or not isinstance(payload.get('data'), list):
                 raise ValueError('data_not_array')
             meta = payload.get('meta', {})
@@ -150,8 +157,8 @@ async def capture(client, reporter, root, max_pages=MAX_PAGES, retries=2):
             if limit_reached:
                 break
             if total is not None and len(unique) >= total:
-                result['coverage_reconciled'] = len(unique) == total
-                result['complete'] = bool(unique) and result['coverage_reconciled'] and not {'invalid_endpoint_record', 'conflicting_endpoint'}.intersection(result['issues'])
+                result['coverage_reconciled'] = len(unique) == total and 'invalid_endpoint_record' not in result['issues']
+                result['complete'] = bool(unique) and result['coverage_reconciled'] and 'conflicting_endpoint' not in result['issues']
                 result['coverage'] = 'reported_total_reconciled' if result['complete'] else 'total_mismatch'
                 if not unique and 'empty_report' in result['issues']:
                     result['coverage'] = 'empty_response'

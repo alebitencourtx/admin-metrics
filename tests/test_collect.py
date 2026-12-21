@@ -218,3 +218,28 @@ def test_reporter_catalog_requires_identity_fields(reporter):
 def test_invalid_reporter_url_is_structural(reporter):
     with pytest.raises(ValueError):
         validate_reporters([{**reporter, 'url': 'https://evil.example/open-banking/admin/v2/metrics'}])
+
+
+@pytest.mark.parametrize('header', ['NaN', 'inf', '-inf', 'Mon, 01 Jan 9999 00:00:00 GMT'])
+def test_delay_falls_back_on_non_finite_or_overflow_retry_after(header):
+    value = delay(header, 0)
+    assert 0 <= value <= 15
+
+
+@pytest.mark.asyncio
+async def test_invalid_endpoint_prevents_coverage_reconciled_even_if_valid_count_matches(tmp_path, reporter):
+    body = {'data': [record(endpoint='https://[invalid'), record()], 'meta': {'totalRecords': 1, 'totalPages': 1}}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))) as client:
+        result = await capture(client, reporter, tmp_path, retries=0)
+    assert result['coverage_reconciled'] is False
+    assert result['complete'] is False
+    assert 'invalid_endpoint_record' in result['issues']
+
+
+@pytest.mark.asyncio
+async def test_non_standard_json_constant_is_rejected(tmp_path, reporter):
+    raw = b'{"data":[{"endpoint":"https://service.example/open-banking/accounts/v2/accounts","invocations":{"currentDay":NaN}}],"meta":{"totalRecords":1}}'
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=raw))) as client:
+        result = await capture(client, reporter, tmp_path, retries=0)
+    assert result['complete'] is False
+    assert any('invalid_json_constant_NaN' in issue for issue in result['issues'])

@@ -105,9 +105,22 @@ def restore(package, checksum, root):
             if item.flag_bits&1:
                 raise ValueError('Entrada fora dos limites')
         manifest=json.loads(archive.read('manifest.json'))
-        if manifest.get('version')!=1 or set(manifest.get('files',{}))!=set(names)-{'manifest.json'}:
+        if (not isinstance(manifest, dict) or manifest.get('version')!=1
+                or not isinstance(manifest.get('files'), dict)
+                or set(manifest['files'])!=set(names)-{'manifest.json'}):
             raise ValueError('Manifesto incompatível')
-        files={name:archive.read(name) for name in manifest['files']}
+        files={}
+        expanded=0
+        for name in manifest['files']:
+            limit=MAX_STATE if name=='state.json' else MAX_OBJECT
+            with archive.open(name) as stream:
+                raw=stream.read(limit+1)
+            if len(raw)>limit:
+                raise ValueError('Entrada fora dos limites: '+name)
+            expanded+=len(raw)
+            if expanded>MAX_EXPANDED:
+                raise ValueError('Limites de expansão / entradas inválidos')
+            files[name]=raw
         if any(sha(raw)!=manifest['files'][name] for name,raw in files.items()):
             raise ValueError('Checksum interno inválido')
         state=validate(json.loads(files['state.json']))

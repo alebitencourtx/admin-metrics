@@ -67,3 +67,18 @@ def test_execution_links_use_owned_release_receipts_not_guessed_timestamps():
     releases = [{'body': json.dumps({'purpose':'approved-monitor-state', 'data_run_id':'observation', 'workflow_run_id':'123'})},
                 {'body':'not JSON'}, {'body':'{}'}]
     assert m.execution_links(releases, 'owner/repo') == {'observation':'https://github.com/owner/repo/actions/runs/123'}
+
+
+def test_approved_rejects_missing_or_invalid_assets():
+    m = module()
+    missing = {k: v for k, v in release(1).items() if k != 'assets'}
+    null_assets = {**release(2), 'assets': None}
+    assert m.approved([missing, null_assets, release(3)]) == [release(3)]
+
+
+@pytest.mark.parametrize('command', ['promote', 'discard', 'restore'])
+def test_cloud_cli_requires_tag_for_tag_commands(command):
+    import subprocess, sys
+    result = subprocess.run([sys.executable, 'scripts/cloud_pipeline.py', command], capture_output=True, text=True)
+    assert result.returncode == 2
+    assert '--tag' in result.stderr

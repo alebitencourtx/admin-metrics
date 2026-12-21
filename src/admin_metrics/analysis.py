@@ -104,7 +104,7 @@ def normalize(report, run_id, rules=None):
                     raise TypeError('boolean_uptime')
                 value = float(raw_uptime)
                 row[target] = value if math.isfinite(value) and 0 <= value <= 1 else None
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, OverflowError):
                 row[target] = None
             if row[target] is None:
                 flags.append(target + '_invalid')
@@ -288,6 +288,7 @@ def update_incidents(state, run, rows, rules):
         elif key not in detected:
             # Unknown/absent/partial samples break the recovery streak.
             incident['recovery_samples'] = 0
+            incident['status'] = 'open'
 
 
 def apply(state, reports, rules, observed_at, run_id):

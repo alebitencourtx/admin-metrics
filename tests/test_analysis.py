@@ -40,6 +40,25 @@ def test_boolean_uptime_is_invalid(tmp_path,reporter):
     assert {'uptime_invalid','general_uptime_invalid'}<=set(row['quality'])
 
 
+def test_huge_int_uptime_is_invalid(tmp_path, reporter):
+    raw = record()
+    raw['availability'] = {'uptime': {'uptimeRate': 10**400, 'generalUptimeRate': 10**400},
+                           'downtime': {'partialDowntime': 0, 'generalDowntime': 0, 'scheduledOutage': 0}}
+    row = normalize(report(reporter, tmp_path, [raw]), 'r')[0]
+    assert row['uptime'] is None and row['general_uptime'] is None
+    assert {'uptime_invalid', 'general_uptime_invalid'} <= set(row['quality'])
+
+
+def test_ineligible_sample_resets_recovering_status_to_open(tmp_path, reporter, rules):
+    state = empty_state()
+    step(state, reporter, tmp_path, rules, 0, record(1000, 100))
+    step(state, reporter, tmp_path, rules, 1, record(3000, 100))
+    incident = state['incidents'][0]
+    assert incident['status'] == 'recovering' and incident['recovery_samples'] == 1
+    step(state, reporter, tmp_path, rules, 2, status=503, complete=False)
+    assert incident['status'] == 'open' and incident['recovery_samples'] == 0
+
+
 @pytest.mark.parametrize('change,state',[(dict(day='2026-11-11'),'day_changed'),(dict(calls=900),'counter_reset_or_revision'),(dict(source_complete=False),'incomplete_source'),(dict(calls=None),'invalid_counter'),(dict(errors=2000),'invalid_counter'),(dict(calls=1001,errors=102),'inconsistent_delta'),(dict(calls=1100,errors=105),'valid')])
 def test_deltas_reject_resets_days_and_impossible_counters(tmp_path,reporter,change,state):
     previous=normalize(report(reporter,tmp_path),'r')[0]
@@ -69,8 +88,8 @@ def test_incident_recovery_needs_evaluable_consecutive_samples(tmp_path,reporter
     step(state,reporter,tmp_path,rules,2,record(1200,100));assert inc['status']=='open'
     step(state,reporter,tmp_path,rules,3,record(5000,100));assert inc['status']=='recovering'
     step(state,reporter,tmp_path,rules,4,record(5000,None));assert inc['status']!='resolved' and inc['recovery_samples']==0
-    step(state,reporter,tmp_path,rules,5,record(6000,100));assert inc['status']=='recovering'
-    step(state,reporter,tmp_path,rules,6,record(7000,100));assert inc['status']=='recovering'
+    step(state,reporter,tmp_path,rules,5,record(6000,100));assert inc['status']=='open' and inc['recovery_samples']==0
+    step(state,reporter,tmp_path,rules,6,record(7000,100));assert inc['status']=='recovering' and inc['recovery_samples']==1
     step(state,reporter,tmp_path,rules,7,record(8000,100));assert inc['status']=='resolved'
     step(state,reporter,tmp_path,rules,8,record(9000,1000))
     assert len(state['incidents'])==2 and state['incidents'][0]['id']!=state['incidents'][1]['id']

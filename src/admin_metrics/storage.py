@@ -54,8 +54,10 @@ def lock(root):
     except FileExistsError as error:
         raise RuntimeError('Escritor ativo ou lock abandonado: ' + str(path)) from error
     try:
-        os.write(fd, encoded({'pid': os.getpid(), 'started_at': now()}))
-        os.close(fd)
+        try:
+            os.write(fd, encoded({'pid': os.getpid(), 'started_at': now()}))
+        finally:
+            os.close(fd)
         yield
     finally:
         path.unlink(missing_ok=True)
@@ -81,6 +83,8 @@ def load(root):
     if not path.exists():
         return empty_state()
     result = json.loads(path.read_bytes())
+    if not isinstance(result, dict):
+        raise ValueError('Estado inválido: objeto JSON esperado')
     if result.get('version') != 1:
         raise ValueError('Versão de estado incompatível')
     for key in ('runs', 'observations', 'incidents', 'latest_rows'):

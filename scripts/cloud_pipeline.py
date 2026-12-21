@@ -13,7 +13,7 @@ ROOT=Path('data')
 
 
 def gh(*args):
-    return subprocess.run(['gh',*args],check=True,text=True,capture_output=True).stdout
+    return subprocess.run(['gh',*args],check=True,text=True,capture_output=True,timeout=120).stdout
 
 
 def releases():
@@ -45,10 +45,11 @@ def owns_release(release):
     if not workflow.isdigit() or not isinstance(data_run_id, str) or not data_run_id:
         return False
     assets = release.get('assets')
-    if isinstance(assets, list):
-        names = {asset.get('name') for asset in assets if isinstance(asset, dict)}
-        if not {'state.zip', 'SHA256SUMS'} <= names:
-            return False
+    if not isinstance(assets, list):
+        return False
+    names = {asset.get('name') for asset in assets if isinstance(asset, dict)}
+    if not {'state.zip', 'SHA256SUMS'} <= names:
+        return False
     return True
 
 
@@ -156,6 +157,8 @@ if __name__=='__main__':
     parser.add_argument('command',choices=['prepare','promote','discard','restore'])
     parser.add_argument('--refresh',action='store_true');parser.add_argument('--tag')
     args=parser.parse_args()
+    if args.command!='prepare' and not args.tag:
+        parser.error('--tag é obrigatório para '+args.command)
     if args.command=='prepare':prepare(args.refresh)
     elif args.command=='promote':promote(args.tag)
     elif args.command=='discard':discard(args.tag)

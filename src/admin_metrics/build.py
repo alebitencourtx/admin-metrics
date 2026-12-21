@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -20,6 +21,7 @@ SCHEMA = pa.schema([(k, pa.string()) for k in ('run_id', 'entity_id', 'observed_
                    + [(k, pa.int64()) for k in ('calls', 'errors', 'rejections', 'mean_ms')]
                    + [(k, pa.float64()) for k in ('error_pct', 'rejection_pct', 'uptime')]
                    + [('source_complete', pa.bool_()), ('fresh', pa.bool_())])
+MART_TABLES = ('current_rows', 'observations', 'report_summary', 'family_summary', 'observation_trends')
 
 
 def rows(db, query):
@@ -35,21 +37,27 @@ def build(state, root, output, rules, reporters):
     run = state['runs'][-1] if state['runs'] else {'run_id': '', 'observed_at': None, 'reports': []}
     latest = [{**r, 'fresh': r['run_id'] == run['run_id']} for r in state['latest_rows']]
     db_path = root / 'warehouse.duckdb'
-    db_path.unlink(missing_ok=True)
-    db = duckdb.connect(str(db_path))
-    try:
-        db.execute("SET memory_limit='1GB'; SET threads=2")
-        for name, data in [('current_rows', latest), ('observations', state['observations'])]:
-            table = pa.Table.from_pylist(data, schema=SCHEMA)
-            db.register('incoming', table)
-            db.execute(f'CREATE TABLE {name} AS SELECT * FROM incoming')
-        db.execute((HERE / 'marts.sql').read_text(encoding='utf-8'))
-        payload = {name: rows(db, f'SELECT * FROM {name}') for name in ('report_summary', 'family_summary', 'observation_trends')}
-        for name in ('current_rows', 'observations', 'report_summary', 'family_summary', 'observation_trends'):
-            path = str(root / (name + '.parquet')).replace("'", "''")
-            db.execute(f"COPY {name} TO '{path}' (FORMAT PARQUET, COMPRESSION ZSTD)")
-    finally:
-        db.close()
+    with tempfile.TemporaryDirectory(dir=root, prefix='.gold-stage-') as gold_tmp:
+        gold_stage = Path(gold_tmp)
+        staged_db = gold_stage / 'warehouse.duckdb'
+        db = duckdb.connect(str(staged_db))
+        try:
+            db.execute("SET memory_limit='1GB'; SET threads=2")
+            for name, data in [('current_rows', latest), ('observations', state['observations'])]:
+                table = pa.Table.from_pylist(data, schema=SCHEMA)
+                db.register('incoming', table)
+                db.execute(f'CREATE TABLE {name} AS SELECT * FROM incoming')
+            db.execute((HERE / 'marts.sql').read_text(encoding='utf-8'))
+            payload = {name: rows(db, f'SELECT * FROM {name}') for name in ('report_summary', 'family_summary', 'observation_trends')}
+            for name in MART_TABLES:
+                path = str(gold_stage / (name + '.parquet')).replace("'", "''")
+                db.execute(f"COPY {name} TO '{path}' (FORMAT PARQUET, COMPRESSION ZSTD)")
+        finally:
+            db.close()
+        for name in MART_TABLES:
+            os.replace(gold_stage / (name + '.parquet'), root / (name + '.parquet'))
+        os.replace(staged_db, db_path)
+        db_path.with_name(db_path.name + '.wal').unlink(missing_ok=True)
     # The previousDays arrays remain separate from our measured observation series.
     window_end = max(stamp(r['observed_at']) for r in (run, *run['reports']))
     window_start = window_end - timedelta(days=rules['dashboard_history_days'])
@@ -71,8 +79,10 @@ def build(state, root, output, rules, reporters):
     old_names = {r['label']: r['id'] for cycle in state['runs'] for r in cycle['reports']}
     incidents = []
     for item in state['incidents']:
-        if item['status'] == 'resolved' and stamp(item['resolved_at']) < window_start:
-            continue
+        if item['status'] == 'resolved':
+            resolved_at = stamp(item.get('resolved_at'))
+            if resolved_at is not None and resolved_at < window_start:
+                continue
         identity = (item.get('reporter_id') or entities.get(item['entity_id'])
                     or (item['entity_id'][7:] if item['entity_id'].startswith('source:') else None)
                     or old_names.get(item['reporter']))
@@ -95,24 +105,29 @@ def build(state, root, output, rules, reporters):
                          for r in observations]
     from .documentation import generate
     with tempfile.TemporaryDirectory(dir=output.parent, prefix='.admin-stage-') as temporary:
-        stage = Path(temporary)
-        for source in (HERE / 'web').iterdir():
-            if source.is_file():
-                shutil.copyfile(source, stage / source.name)
+        stage_root = Path(temporary)
+        stage = stage_root / 'assets'
+        stage.mkdir()
+        for asset in ('app.js', 'styles.css'):
+            shutil.copyfile(HERE / 'web' / asset, stage / asset)
         raw = encoded(payload)
         atomic(stage / 'data.js', b'window.ADMIN_DATA=' + raw + b';\n')
-        atomic(stage / 'dashboard.json', raw)
-        generate(payload, stage / 'documentacao.html', db_path)
-        asset_id = sha(b''.join(p.read_bytes() for p in sorted(stage.iterdir())))[:20]
+        manual_stage = stage_root / 'documentacao.html'
+        generate(payload, manual_stage, db_path)
+        digest_input = b''.join(
+            f'{p.name}:{len(data)}\n'.encode() + data
+            for p in sorted(stage.iterdir())
+            for data in (p.read_bytes(),)
+        )
+        asset_id = sha(digest_input)[:20]
         destination = output / 'assets' / asset_id
         destination.parent.mkdir(exist_ok=True)
         if not destination.exists():
             stage.rename(destination)
-            stage.mkdir()
-        html = (destination / 'index.html').read_text(encoding='utf-8')
+        html = (HERE / 'web' / 'index.html').read_text(encoding='utf-8')
         for asset in ('app.js', 'styles.css', 'data.js'):
             html = html.replace('"' + asset + '"', '"assets/' + asset_id + '/' + asset + '"')
-        atomic(output / 'documentacao.html', (destination / 'documentacao.html').read_bytes())
+        atomic(output / 'documentacao.html', manual_stage.read_bytes())
         atomic(output / 'dashboard.json', raw)
         atomic(output / '.nojekyll', b'')
         atomic(output / 'index.html', html.encode())

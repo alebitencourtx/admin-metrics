@@ -203,3 +203,56 @@ def test_conflicting_payload_keeps_previous_metrics_out_of_current_kpis(tmp_path
     assert all(not row['fresh'] for row in current['latest'])
     assert all(row['run_id'] == first['meta']['run_id'] for row in current['latest'])
     assert all(not row['source_complete'] for row in load(root)['observations'][-8:])
+
+
+def test_storage_load_rejects_non_object_json(tmp_path):
+    (tmp_path / 'state.json').write_text('[]', encoding='utf-8')
+    with pytest.raises(ValueError, match='Estado inválido'):
+        load(tmp_path)
+
+
+def test_build_deduplicates_assets_exposes_trend_day_and_copies_docs_v2(tmp_path):
+    root = tmp_path / 'data'
+    site = tmp_path / 'site'
+    payload = run(root, site, transport=transport())
+    assert payload['observation_trends']
+    assert all('day' in row and row['day'] for row in payload['observation_trends'])
+    asset_dirs = [p for p in (site / 'assets').iterdir() if p.is_dir()]
+    assert len(asset_dirs) == 1
+    assert {p.name for p in asset_dirs[0].iterdir()} == {'app.js', 'styles.css', 'data.js'}
+    assert (site / 'docs_v2' / 'documentacao-v2.html').is_file()
+    assert (site / 'docs_v2' / 'documentacao-v2-resumida.html').is_file()
+
+
+def test_build_tolerates_resolved_incident_without_resolved_at(tmp_path, reporter, rules):
+    state = empty_state()
+    source = report(reporter, tmp_path, [record(1000, 100)])
+    apply(state, [source], rules, source['observed_at'], 'r1')
+    state['incidents'][0]['status'] = 'resolved'
+    state['incidents'][0].pop('resolved_at', None)
+    payload = build(state, tmp_path / 'gold', tmp_path / 'site', rules, [reporter])
+    assert len(payload['incidents']) == 1
+
+
+def test_restore_rejects_non_dict_manifest_files_and_forged_entry_size(tmp_path, monkeypatch):
+    import admin_metrics.archive as archive
+    root = tmp_path / 'data'
+    run(root, tmp_path / 'site', transport=transport())
+    package = tmp_path / 'state.zip'
+    pack(root, package)
+    with zipfile.ZipFile(package) as z:
+        files = {name: z.read(name) for name in z.namelist()}
+    bad_manifest = tmp_path / 'bad-manifest.zip'
+    with zipfile.ZipFile(bad_manifest, 'w') as z:
+        for name, raw in files.items():
+            z.writestr(name, b'{"version":1,"files":[]}' if name == 'manifest.json' else raw)
+    bad_sum = tmp_path / 'bad-manifest.sums'
+    bad_sum.write_text(sha(bad_manifest.read_bytes()) + '  bad-manifest.zip\n')
+    with pytest.raises(ValueError, match='Manifesto incompatível'):
+        restore(bad_manifest, bad_sum, tmp_path / 'dest1')
+
+    # Bypass header precheck to exercise actual bounded stream read enforcement.
+    monkeypatch.setattr(archive, 'validate_entries', lambda entries: None)
+    monkeypatch.setattr(archive, 'MAX_STATE', 10)
+    with pytest.raises(ValueError, match='Entrada fora dos limites'):
+        restore(package, tmp_path / 'SHA256SUMS', tmp_path / 'dest2')
